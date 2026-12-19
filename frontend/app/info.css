@@ -102,12 +102,25 @@
   min-width: 0;
   height: 38px;
   border: 0;
-  outline: 0;
+  outline: none;
   background: transparent;
   color: var(--ink);
   font:
     15px/1.4 Arial,
     sans-serif;
+}
+/* The wrapper is the visible field; the bare input draws no second rectangle. */
+.dc-page :is(input, textarea, select, button):focus-visible {
+  outline: none;
+}
+.dc-page :is(.dc-find-form, .dc-doc-code, .dc-prose-grid, .dc-find-cols):has(:focus-visible) {
+  outline: 2px solid var(--warm);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .dc-page :is(.dc-find-form, .dc-doc-code, .dc-prose-grid, .dc-find-cols):has(:focus-visible) {
+    outline-color: Highlight;
+  }
 }
 .dc-find-form input::placeholder {
   color: var(--sub);
