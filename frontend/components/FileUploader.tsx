@@ -11,7 +11,7 @@ import { preferredExpiry, ShareSettings } from './event-horizon/ShareSettings';
 import { useDraftGuard } from './event-horizon/useDraftGuard';
 import { formatFileSize } from '@/lib/utils';
 import type { ExpiryOption, UploadResponse } from '@/lib/types';
-import { presignUpload, registerUploadedFile } from '@/lib/api';
+import { startUpload, getUploadStatus } from '@/lib/api';
 
 const FIELD_CLASS =
   'w-full min-h-[44px] border-2 border-surface-variant bg-surface-container-lowest px-3 py-2.5 ' +
@@ -26,7 +26,7 @@ interface FileUploaderProps {
 }
 
 type UploadStatus = 'idle' | 'uploading' | 'finalizing' | 'success' | 'error';
-type UploadAttempt = { presign?: AbortController; xhr?: XMLHttpRequest; finalizing?: boolean };
+type UploadAttempt = { controller?: AbortController; timer?: number; xhr?: XMLHttpRequest; finalizing?: boolean };
 
 const VISIBILITY_LABELS: Record<string, string> = {
   public: 'PUBLIC',
@@ -61,6 +61,7 @@ export function FileUploader({
   const [uploadSpeed, setUploadSpeed] = useState<string>('');
   const [eta, setEta] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
+  const [retryCheck, setRetryCheck] = useState<(() => void) | null>(null);
   const [cancelMessage, setCancelMessage] = useState('');
   const [uploadUrl, setUploadUrl] = useState<string>('');
   const [uploadedMd5, setUploadedMd5] = useState<string>('');
@@ -95,7 +96,8 @@ export function FileUploader({
     return () => {
       const attempt = attemptRef.current;
       attemptRef.current = null;
-      attempt?.presign?.abort();
+      window.clearTimeout(attempt?.timer);
+      attempt?.controller?.abort();
       if (!attempt?.finalizing) attempt?.xhr?.abort();
     };
   }, []);
@@ -139,15 +141,13 @@ export function FileUploader({
     if (!attempt || attempt.finalizing) return;
     // Invalidate before abort: abort events may be dispatched synchronously.
     attemptRef.current = null;
-    attempt.presign?.abort();
+    attempt.controller?.abort();
     attempt.xhr?.abort();
     setStatus('idle');
     setProgress(undefined);
     setUploadSpeed('');
     setEta('');
-    setCancelMessage(useDirectUpload
-      ? 'Upload stopped in your browser. No share link was created.'
-      : 'Upload stopped in your browser. The server may already have received the file.');
+    setCancelMessage('Upload stopped in your browser. The server may already have received the file.');
   };
 
   const handleUpload = () => {
@@ -180,7 +180,7 @@ export function FileUploader({
     const onProgress = (e: ProgressEvent) => {
       if (!isCurrent() || attempt.finalizing) return;
       if (e.lengthComputable && e.total > 0) {
-        if (!useDirectUpload && e.loaded >= e.total) {
+        if (e.loaded >= e.total) {
           finalize();
           return;
         }
@@ -227,22 +227,25 @@ export function FileUploader({
     };
 
     if (useDirectUpload) {
-      const presign = new AbortController();
-      attempt.presign = presign;
-      presignUpload({
+      const controller = new AbortController();
+      attempt.controller = controller;
+      startUpload({
         filename: file.name,
         size_bytes: file.size,
         mime_type: file.type || 'application/octet-stream',
         visibility,
         password: visibility === 'password_protected' ? password : '',
         expires_in: expiresIn,
-      }, presign.signal)
-        .then((presignData) => {
+      }, controller.signal)
+        .then((session) => {
           if (!isCurrent()) return;
-          attempt.presign = undefined;
+          if (!session.upload_url || !session.mime_type || !/^[a-zA-Z0-9]+$/.test(session.slug) || session.status !== 'pending') {
+            return onError('Invalid upload session.');
+          }
           const xhr = new XMLHttpRequest();
           attempt.xhr = xhr;
           xhr.upload.onprogress = onProgress;
+          xhr.upload.onload = finalize;
           xhr.onload = () => {
             if (!isCurrent()) return;
             attempt.xhr = undefined;
@@ -251,31 +254,44 @@ export function FileUploader({
               const md5Hash = etag ? etag.replace(/['"]/g, '').toLowerCase() : '';
               if (md5Hash) setUploadedMd5(md5Hash);
 
-              // The PUT alone cannot create a share link. Registration can.
               finalize();
-              registerUploadedFile({
-                slug: presignData.slug,
-                filename: file.name,
-                size_bytes: file.size,
-                mime_type: file.type || 'application/octet-stream',
-                storage_key: presignData.storage_key,
-                visibility,
-                password: visibility === 'password_protected' ? password : '',
-                expires_in: expiresIn,
-                md5_hash: md5Hash,
-              })
-                .then((result) => {
-                  onSuccess(result.url);
-                })
-                .catch((err) => onError(err.message || 'Registration failed.'));
+              let deadline = Date.now() + 120000;
+              const check = async () => {
+                if (!isCurrent()) return;
+                try {
+                  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+                  const result = await getUploadStatus(session.slug, signal);
+                  if (!isCurrent()) return;
+                  if (result.slug !== session.slug || result.share_url !== session.share_url) {
+                    return onError('Invalid upload status.');
+                  }
+                  if (result.status === 'active') return onSuccess(result.share_url);
+                  if (result.status !== 'pending') return onError('Invalid upload status.');
+                } catch (err) {
+                  if (!isCurrent()) return;
+                  if ((err as { status?: number })?.status === 404) {
+                    return onError('Upload session expired or not found.');
+                  }
+                }
+                if (Date.now() >= deadline) {
+                  setRetryCheck(() => () => {
+                    setRetryCheck(null);
+                    deadline = Date.now() + 120000;
+                    void check();
+                  });
+                  return;
+                }
+                attempt.timer = window.setTimeout(check, 5000);
+              };
+              void check();
             } else onError('Failed to upload file to storage.');
           };
           xhr.onerror = () => onError('Network error during upload.');
-          xhr.open('PUT', presignData.upload_url);
-          xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+          xhr.open('PUT', session.upload_url);
+          xhr.setRequestHeader('Content-Type', session.mime_type);
           xhr.send(file);
         })
-        .catch((err) => onError(err.message || 'Presign failed.'));
+        .catch((err) => onError(err.message || 'Could not start upload.'));
     } else {
       const formData = new FormData();
       formData.append('file', file);
@@ -353,6 +369,20 @@ export function FileUploader({
       : error
         ? 'error'
         : 'idle';
+  const verification = retryCheck && (
+    <div className="flex flex-wrap items-center gap-3 text-sm">
+      <span>File sent. Activation isn’t confirmed yet. No need to upload again.</span>
+      <button type="button" className={legacy ? 'border-2 px-3 py-2' : 'dc-more min-h-[44px]'} onClick={retryCheck}>
+        Check status
+      </button>
+      <button type="button" className="underline min-h-[44px]" onClick={() => {
+        attemptRef.current = null;
+        setRetryCheck(null);
+        setPassword('');
+        resetForAnother();
+      }}>Start another upload</button>
+    </div>
+  );
   const cancelButton = status === 'uploading' && (
     <button
       type="button"
@@ -512,7 +542,7 @@ export function FileUploader({
         {isUploading && (
           <div className="space-y-2" aria-live="polite">
             <div className="flex items-center justify-between text-xs font-mono text-on-surface-variant flex-wrap gap-2">
-              <span className="uppercase">{isFinalizing ? 'FINALIZING...' : 'UPLOADING...'}</span>
+              <span className="uppercase">{retryCheck ? 'AWAITING CONFIRMATION' : isFinalizing ? 'FINALIZING...' : 'UPLOADING...'}</span>
               <div className="flex items-center gap-3">
                 {uploadSpeed && <span className="text-secondary">{uploadSpeed}</span>}
                 {eta && <span className="text-on-surface-variant">{eta}</span>}
@@ -570,6 +600,7 @@ export function FileUploader({
             {isUploading ? (isFinalizing ? 'FINALIZING...' : 'UPLOADING...') : '> UPLOAD'}
           </button>
           {cancelButton}
+          {verification}
           </div>
           <p aria-live="polite" role={cancelMessage ? 'status' : undefined}>{cancelMessage}</p>
         </div>
@@ -661,7 +692,7 @@ export function FileUploader({
       {isUploading && (
         <div className="space-y-2" aria-live="polite">
           <div className="flex items-center justify-between text-xs font-mono flex-wrap gap-2">
-            <Busy inline label={isFinalizing ? 'Finalizing' : 'Uploading'} />
+            {retryCheck ? 'Awaiting confirmation' : <Busy inline label={isFinalizing ? 'Finalizing' : 'Uploading'} />}
             <div className="flex items-center gap-3">
               {uploadSpeed && <span>{uploadSpeed}</span>}
               {eta && <span>{eta}</span>}
@@ -682,6 +713,7 @@ export function FileUploader({
             />
           </div>
           {cancelButton}
+          {verification}
         </div>
       )}
 

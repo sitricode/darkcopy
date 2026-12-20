@@ -207,13 +207,13 @@ const { slug, url } = await res.json();`,
     method: 'POST',
     path: '/api/upload',
     title: 'Upload a File',
-    desc: 'Upload a file via multipart form (server proxy). When use_direct_upload is enabled, use the 3-step direct S3 flow: POST /api/upload/presign → PUT to S3 → POST /api/upload/register. CLI clients receive a plain-text URL; API clients receive JSON with slug, URL, and MD5 hash.',
+    desc: 'Send a multipart form for a one-request upload. CLI clients receive a plain-text URL; API clients receive JSON. For automatic registration, see Direct Upload (JSON). The original three-step S3 flow below still requires /api/upload/register.',
     headers: [
       {
         name: 'Content-Type',
         type: 'string',
         required: true,
-        desc: 'multipart/form-data (server proxy) or application/json (direct S3 presign/register).',
+        desc: 'multipart/form-data for the server proxy. Use application/json for the separate presign and register requests.',
       },
     ],
     params: [
@@ -285,6 +285,74 @@ ${API_DOMAIN}/f/file456
   -d '{"slug":"file456","filename":"screenshot.png","size_bytes":2048,"mime_type":"image/png","storage_key":"uploads/file456/screenshot.png","visibility":"public","expires_in":"60","md5_hash":"d41d8cd98f00b204e9800998ecf8427e"}'`,
       },
     ],
+  },
+  {
+    id: 'direct-upload',
+    method: 'POST',
+    path: '/api/upload',
+    title: 'Direct Upload (JSON)',
+    desc: 'POST file metadata to get HTTP 202 Accepted with three absolute URLs. PUT the raw file to upload_url using the returned mime_type as Content-Type. Keep this signed URL private and out of logs. The response expires_in is the PUT window in seconds (3600), not the file lifetime. DarkCopy checks the stored size in the background and registers the file automatically. Do not call /api/upload/register. Check status_url before sharing: share_url only works when status is active.',
+    headers: [{ name: 'Content-Type', type: 'string', required: true, desc: 'application/json' }],
+    params: [
+      { name: 'filename', type: 'string', required: true, desc: 'File name including extension.' },
+      { name: 'size_bytes', type: 'integer', required: true, desc: 'Exact file size in bytes. Alias: size.' },
+      { name: 'mime_type', type: 'string', required: false, desc: 'Defaults to application/octet-stream.' },
+      { name: 'visibility', type: 'string', required: false, desc: '"unlisted" (default), "public", or "password_protected".' },
+      { name: 'password', type: 'string', required: false, desc: 'Required for password_protected visibility.' },
+      { name: 'expires_in', type: 'string', required: false, desc: 'File lifetime in minutes ("60") or as a Go duration ("1h").' },
+    ],
+    requestBody: `{
+  "filename": "screenshot.png",
+  "size_bytes": 2048,
+  "mime_type": "image/png"
+}`,
+    responseBody: `{
+  "slug": "file456",
+  "status": "pending",
+  "upload_url": "https://s3.example.com/uploads/file456/screenshot.png?X-Amz-...",
+  "share_url": "${API_DOMAIN}/f/file456",
+  "status_url": "${API_DOMAIN}/api/upload/status/file456",
+  "expires_in": 3600,
+  "mime_type": "image/png"
+}`,
+    examples: [
+      {
+        label: 'JavaScript: upload a File and return the status URL',
+        code: `async function upload(file) {
+  const res = await fetch('${API_DOMAIN}/api/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename: file.name,
+      size_bytes: file.size,
+      mime_type: file.type || 'application/octet-stream',
+    }),
+  });
+  if (res.status !== 202) throw new Error('Upload request failed');
+  const { upload_url, mime_type, status_url } = await res.json();
+  const put = await fetch(upload_url, {
+    method: 'PUT',
+    headers: { 'Content-Type': mime_type },
+    body: file,
+  });
+  if (!put.ok) throw new Error('File transfer failed');
+  return status_url;
+}`,
+      },
+    ],
+  },
+  {
+    id: 'upload-status',
+    method: 'GET',
+    path: '/api/upload/status/{slug}',
+    title: 'Upload Status',
+    desc: 'GET the status_url from Direct Upload (JSON). If status is pending, wait a few seconds before checking again. Only share the link once status is active. HTTP 404 means the upload is missing or timed out; stop polling.',
+    responseBody: `{
+  "slug": "file456",
+  "status": "active",
+  "share_url": "${API_DOMAIN}/f/file456"
+}`,
+    examples: [{ label: 'Check once', code: `curl -i ${API_DOMAIN}/api/upload/status/file456` }],
   },
   {
     id: 'direct-download',
@@ -614,7 +682,7 @@ function LegacyDocs() {
               <div className="px-6 py-5 border-b border-surface-variant bg-surface-container-low/50">
                 <div className="flex flex-wrap items-center gap-3 mb-2">
                   <MethodBadge method={selectedEndpoint.method} className="text-xs px-3 py-1" />
-                  <code className="text-sm font-mono text-on-surface font-bold">
+                  <code className="text-sm font-mono text-on-surface font-bold wrap-anywhere">
                     {API_DOMAIN}
                     {selectedEndpoint.path}
                   </code>

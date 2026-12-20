@@ -348,6 +348,10 @@ func main() {
 	pasteHandler.SetSettings(settingsProvider)
 	pasteHandler.SetQuota(dailyQuota)
 	fileHandler := handler.NewFileHandler(fileSvc, handlerAccessCtl)
+	fileHandler.SetUploadSessions(fileRepo)
+	if fileSvc.SupportsUploadPresigning() {
+		go fileSvc.RunUploadWorker(ctx, fileRepo)
+	}
 	fileHandler.SetSettings(settingsProvider)
 	fileHandler.SetQuota(dailyQuota)
 	fileHandler.SetSizeQuota(dailySizeQuota)

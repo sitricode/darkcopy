@@ -473,6 +473,10 @@ func (s *Service) SupportsUploadPresigning() bool {
 // PresignUploadURL generates a unique slug, constructs a storage key, and returns
 // a pre-signed S3 upload URL for PUT request.
 func (s *Service) PresignUploadURL(ctx context.Context, filename, contentType string, size int64) (slug, storageKey, uploadURL string, err error) {
+	return s.presignPut(ctx, filename, contentType, size, false)
+}
+
+func (s *Service) presignPut(ctx context.Context, filename, contentType string, size int64, automatic bool) (slug, storageKey, uploadURL string, err error) {
 	// SECURITY: Block dangerous file types (HTML, SVG, JS, etc.) — use paste feature instead.
 	if dangerousMIMETypes[strings.ToLower(strings.TrimSpace(contentType))] {
 		return "", "", "", ErrDangerousFileType
@@ -497,6 +501,11 @@ func (s *Service) PresignUploadURL(ctx context.Context, filename, contentType st
 	}
 
 	storageKey = fmt.Sprintf("uploads/%s/%s", slug, sanitizedFilename)
+	if automatic {
+		// Legacy /register reconstructs uploads/{slug}/{basename}. Never let it
+		// claim an automatic session with different visibility or credentials.
+		storageKey = fmt.Sprintf("uploads/%s/direct/%s", slug, sanitizedFilename)
+	}
 	uploadURL, err = presigner.PresignUploadURL(ctx, storageKey, DefaultPresignExpiry, contentType, size)
 	if err != nil {
 		return "", "", "", err
@@ -630,4 +639,3 @@ func sanitizeHeaderValue(s string) string {
 	)
 	return r.Replace(s)
 }
-

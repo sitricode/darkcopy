@@ -689,6 +689,8 @@ func SlugExists(readPool *pgxpool.Pool) func(ctx context.Context, slug string) (
 				SELECT 1 FROM pastes WHERE slug = $1
 				UNION ALL
 				SELECT 1 FROM files WHERE slug = $1
+				UNION ALL
+				SELECT 1 FROM pending_uploads WHERE slug = $1
 			)
 		`, slug).Scan(&exists)
 		if err != nil {

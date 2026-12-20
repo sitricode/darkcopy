@@ -205,29 +205,22 @@ export interface PresignUploadPayload {
   expires_in?: string;
 }
 
-export interface PresignUploadResponse {
+interface UploadState {
   slug: string;
-  storage_key: string;
+  status: 'pending' | 'active';
+  share_url: string;
+}
+
+interface UploadSession extends UploadState {
+  status: 'pending';
   upload_url: string;
-}
-
-export interface RegisterUploadedFilePayload {
-  slug: string;
-  filename: string;
-  size_bytes: number;
   mime_type: string;
-  storage_key: string;
-  visibility: string;
-  password?: string;
-  expires_in?: string;
-  md5_hash?: string;
+  status_url: string;
+  expires_in: number;
 }
 
-/**
- * POST /upload/presign — Request a pre-signed URL for direct S3 upload.
- */
-export async function presignUpload(data: PresignUploadPayload, signal?: AbortSignal): Promise<PresignUploadResponse> {
-  return apiFetch<PresignUploadResponse>('/upload/presign', {
+export function startUpload(data: PresignUploadPayload, signal: AbortSignal) {
+  return apiFetch<UploadSession>('/upload', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
@@ -235,14 +228,9 @@ export async function presignUpload(data: PresignUploadPayload, signal?: AbortSi
   });
 }
 
-/**
- * POST /upload/register — Register the uploaded file metadata in the DB.
- */
-export async function registerUploadedFile(data: RegisterUploadedFilePayload): Promise<UploadResponse> {
-  return apiFetch<UploadResponse>('/upload/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
+export function getUploadStatus(slug: string, signal: AbortSignal) {
+  return apiFetch<UploadState>(`/upload/status/${encodeURIComponent(slug)}`, {
+    cache: 'no-store', signal,
   });
 }
 
@@ -585,4 +573,3 @@ export function getAdminBackupDownloadUrl(token: string, filename: string): stri
   const base = buildUrl(`/admin/backups/download/${encodeURIComponent(filename)}`);
   return `${base}?token=${encodeURIComponent(token)}`;
 }
-

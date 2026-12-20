@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"strconv"
@@ -37,6 +38,7 @@ type FileService interface {
 
 // FileHandler handles HTTP requests for file upload and retrieval.
 type FileHandler struct {
+	sessions         file.UploadSessions
 	fileService      FileService
 	accessController AccessController
 	// settings supplies runtime-configurable expiry options; may be nil.
@@ -88,6 +90,7 @@ func (h *FileHandler) SetSizeQuota(q DailySizeQuota) { h.sizeQuota = q }
 func RegisterFileRoutes(r chi.Router, h *FileHandler) {
 	r.Get("/upload", h.ShowUploadForm)
 	r.Post("/upload", h.HandleUpload)
+	r.Get("/upload/status/{slug}", h.UploadStatus)
 	r.Post("/upload/presign", h.HandlePresignUpload)
 	r.Post("/upload/register", h.HandleRegisterUploadedFile)
 	r.Get("/f/search", h.HandleSearchFiles)
@@ -138,8 +141,12 @@ func (h *FileHandler) fileExpiryOptions() []map[string]interface{} {
 	return out
 }
 
-// HandleUpload processes a multipart file upload form submission.
+// HandleUpload accepts multipart uploads or JSON metadata for direct S3 uploads.
 func (h *FileHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
+	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err == nil && media == "application/json" {
+		h.handleDirect(w, r, true)
+		return
+	}
 	// Enforce temporary disable setting
 	if h.settings != nil && h.settings.Get().DisableFileUploads {
 		writeJSON(w, http.StatusForbidden, errorResponse{
@@ -153,7 +160,7 @@ func (h *FileHandler) HandleUpload(w http.ResponseWriter, r *http.Request) {
 	// Enforce direct upload policy for API/CLI when configured by administrator.
 	if h.settings != nil && h.settings.Get().EnforceDirectUploadAPI && h.fileService.SupportsUploadPresigning() {
 		writeJSON(w, http.StatusBadRequest, errorResponse{
-			Error:  "Direct server uploads are disabled by admin policy. Please use the pre-signed upload API.",
+			Error:  "Direct server uploads are disabled by admin policy. Send JSON metadata to /api/upload for direct S3 upload.",
 			Code:   "DIRECT_UPLOAD_REQUIRED",
 			Status: http.StatusBadRequest,
 		})
@@ -654,6 +661,10 @@ type presignUploadRequest struct {
 
 // HandlePresignUpload generates a pre-signed PUT URL for uploading file to S3.
 func (h *FileHandler) HandlePresignUpload(w http.ResponseWriter, r *http.Request) {
+	h.handleDirect(w, r, false)
+}
+
+func (h *FileHandler) handleDirect(w http.ResponseWriter, r *http.Request, automatic bool) {
 	// Enforce temporary disable setting
 	if h.settings != nil && h.settings.Get().DisableFileUploads {
 		writeJSON(w, http.StatusForbidden, errorResponse{
@@ -675,7 +686,14 @@ func (h *FileHandler) HandlePresignUpload(w http.ResponseWriter, r *http.Request
 	}
 
 	var req presignUploadRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+	var ttl time.Duration
+	if automatic {
+		var ok bool
+		req, ttl, ok = decodeSession(w, r)
+		if !ok {
+			return
+		}
+	} else if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{
 			Error:  "Invalid request payload",
 			Code:   "BAD_REQUEST",
@@ -767,6 +785,11 @@ func (h *FileHandler) HandlePresignUpload(w http.ResponseWriter, r *http.Request
 	mimeType := req.MIMEType
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
+	}
+
+	if automatic {
+		h.startSession(w, r, req, ttl)
+		return
 	}
 
 	slug, storageKey, uploadURL, err := h.fileService.PresignUploadURL(r.Context(), req.Filename, mimeType, req.SizeBytes)
@@ -921,4 +944,3 @@ func (h *FileHandler) HandleSearchFiles(w http.ResponseWriter, r *http.Request) 
 
 	writeJSON(w, http.StatusOK, results)
 }
-

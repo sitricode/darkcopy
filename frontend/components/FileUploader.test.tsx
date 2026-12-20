@@ -8,9 +8,9 @@ import { FileUploader, visibilityLabel } from './FileUploader';
 import { ViewMode } from './ViewMode';
 import { formatFileSize } from '@/lib/utils';
 import type { ExpiryOption } from '@/lib/types';
-import { presignUpload, registerUploadedFile } from '@/lib/api';
+import { startUpload, getUploadStatus } from '@/lib/api';
 
-jest.mock('@/lib/api', () => ({ presignUpload: jest.fn(), registerUploadedFile: jest.fn() }));
+jest.mock('@/lib/api', () => ({ startUpload: jest.fn(), getUploadStatus: jest.fn() }));
 
 // --- Fixtures --------------------------------------------------------------
 
@@ -19,6 +19,10 @@ const EXPIRY_OPTIONS: ExpiryOption[] = [
   { label: '24 Hours', duration: 1440 },
 ];
 
+const SESSION = {
+  upload_url: '/test-storage', slug: 'direct', mime_type: 'text/plain', status: 'pending',
+  status_url: '/api/upload/status/direct', share_url: 'http://localhost/f/direct', expires_in: 3600,
+} as const;
 const VISIBILITIES = ['public', 'unlisted', 'password_protected'];
 
 function renderUploader() {
@@ -92,42 +96,42 @@ describe('FileUploader', () => {
     expect(container.querySelector('[data-draft=true]')).toBeNull();
   });
   it('aborts presigning and ignores a late presign response', async () => {
-    type Presigned = Awaited<ReturnType<typeof presignUpload>>;
+    type Presigned = Awaited<ReturnType<typeof startUpload>>;
     let resolvePresign!: (value: Presigned) => void;
-    jest.mocked(presignUpload).mockReturnValueOnce(new Promise((resolve) => { resolvePresign = resolve; }));
+    jest.mocked(startUpload).mockReturnValueOnce(new Promise((resolve) => { resolvePresign = resolve; }));
     const xhr = jest.spyOn(window, 'XMLHttpRequest');
     try {
       render(<FileUploader useDirectUpload expiryOptions={EXPIRY_OPTIONS} visibilities={VISIBILITIES} />);
       fireEvent.drop(screen.getByLabelText(/Upload zone/), { dataTransfer: { files: [new File(['abc'], 'x.txt')] } });
       fireEvent.click(screen.getByRole('button', { name: 'Upload file' }));
-      const signal = jest.mocked(presignUpload).mock.lastCall?.[1];
+      const signal = jest.mocked(startUpload).mock.lastCall?.[1];
       expect(signal).toHaveProperty('aborted', false);
       fireEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
       expect(signal).toHaveProperty('aborted', true);
-      await act(async () => { resolvePresign({ upload_url: '/test-storage', slug: 'direct', storage_key: 'object' }); });
+      await act(async () => { resolvePresign(SESSION); });
       expect(xhr).not.toHaveBeenCalled();
       expect(screen.getByRole('button', { name: 'Upload file' })).toBeEnabled();
     } finally { jest.restoreAllMocks(); }
   });
-  it('can abort the direct PUT after sending bytes but before registering', async () => {
+  it('can abort the direct PUT during transfer', async () => {
     const xhr = new XMLHttpRequest();
     const send = jest.spyOn(xhr, 'send').mockImplementation(() => {});
     const abort = jest.spyOn(xhr, 'abort');
     jest.spyOn(window, 'XMLHttpRequest').mockReturnValue(xhr);
-    jest.mocked(presignUpload).mockResolvedValueOnce({ upload_url: '/test-storage', slug: 'direct', storage_key: 'object' });
-    jest.mocked(registerUploadedFile).mockClear();
+    jest.mocked(startUpload).mockResolvedValueOnce(SESSION);
+    jest.mocked(getUploadStatus).mockClear();
     try {
       render(<FileUploader useDirectUpload expiryOptions={EXPIRY_OPTIONS} visibilities={VISIBILITIES} />);
       fireEvent.drop(screen.getByLabelText(/Upload zone/), { dataTransfer: { files: [new File(['abc'], 'x.txt')] } });
       fireEvent.click(screen.getByRole('button', { name: 'Upload file' }));
       await waitFor(() => expect(send).toHaveBeenCalled());
-      act(() => { xhr.upload.dispatchEvent(new ProgressEvent('progress', { loaded: 3, total: 3, lengthComputable: true })); });
-      expect(screen.getByText('100%')).toBeInTheDocument();
+      act(() => { xhr.upload.dispatchEvent(new ProgressEvent('progress', { loaded: 1, total: 3, lengthComputable: true })); });
+      expect(screen.getByText('33%')).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Cancel upload' }));
       expect(abort).toHaveBeenCalledTimes(1);
       Object.defineProperty(xhr, 'status', { value: 204 });
       act(() => { xhr.dispatchEvent(new Event('load')); });
-      expect(registerUploadedFile).not.toHaveBeenCalled();
+      expect(getUploadStatus).not.toHaveBeenCalled();
       expect(screen.getByRole('button', { name: 'Upload file' })).toBeEnabled();
     } finally { jest.restoreAllMocks(); }
   });
@@ -145,14 +149,45 @@ describe('FileUploader', () => {
       expect(screen.getByRole('status', { name: 'Finalizing' })).toBeInTheDocument();
     } finally { jest.restoreAllMocks(); }
   });
+  it.each([false, true])('waits for activation without a second PUT (delayed: %s)', async (delayed) => {
+    const xhr = new XMLHttpRequest();
+    const send = jest.spyOn(xhr, 'send').mockImplementation(() => {});
+    const headers = jest.spyOn(xhr, 'setRequestHeader');
+    jest.spyOn(window, 'XMLHttpRequest').mockReturnValue(xhr);
+    jest.mocked(startUpload).mockResolvedValueOnce(SESSION);
+    jest.mocked(getUploadStatus).mockReset().mockResolvedValue(SESSION);
+    if (delayed) jest.mocked(getUploadStatus).mockRejectedValueOnce(new Error('Offline'));
+    jest.useFakeTimers();
+    try {
+      render(<FileUploader useDirectUpload expiryOptions={EXPIRY_OPTIONS} visibilities={VISIBILITIES} />);
+      fireEvent.drop(screen.getByLabelText(/Upload zone/), { dataTransfer: { files: [new File(['abc'], 'x.txt')] } });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Upload file' })); });
+      expect(headers).toHaveBeenCalledWith('Content-Type', SESSION.mime_type);
+      act(() => { xhr.upload.dispatchEvent(new Event('load')); });
+      expect(screen.queryByRole('button', { name: 'Cancel upload' })).toBeNull();
+      Object.defineProperty(xhr, 'status', { value: 204 });
+      await act(async () => { xhr.dispatchEvent(new Event('load')); });
+      expect(getUploadStatus).toHaveBeenCalledWith('direct', expect.any(AbortSignal));
+      expect(screen.queryByDisplayValue(SESSION.share_url)).toBeNull();
+      if (delayed) {
+        await act(async () => { await jest.advanceTimersByTimeAsync(120000); });
+        const retry = screen.getByRole('button', {name: 'Check status'});
+        jest.mocked(getUploadStatus).mockResolvedValueOnce({ ...SESSION, status: 'active' });
+        await act(async () => { fireEvent.click(retry); });
+      } else {
+        jest.mocked(getUploadStatus).mockResolvedValueOnce({ ...SESSION, status: 'active' });
+        await act(async () => { await jest.advanceTimersByTimeAsync(5000); });
+      }
+      expect(screen.getByDisplayValue(SESSION.share_url)).toBeInTheDocument();
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); jest.restoreAllMocks(); }
+  });
   it('does not pulse on successful S3 transfer if registration fails', async () => {
     const xhr = new XMLHttpRequest();
     const send = jest.spyOn(xhr, 'send').mockImplementation(() => {});
     jest.spyOn(window, 'XMLHttpRequest').mockImplementation(() => xhr);
-    jest.mocked(presignUpload).mockResolvedValue({
-      upload_url: '/test-storage', slug: 'direct', storage_key: 'object',
-    } as Awaited<ReturnType<typeof presignUpload>>);
-    jest.mocked(registerUploadedFile).mockRejectedValue(new Error('Registration failed'));
+    jest.mocked(startUpload).mockResolvedValue(SESSION);
+    jest.mocked(getUploadStatus).mockRejectedValue(Object.assign(new Error('Upload not found'), {status: 404}));
     try {
       const { container } = render(<FileUploader useDirectUpload expiryOptions={EXPIRY_OPTIONS} visibilities={VISIBILITIES} />);
       fireEvent.drop(screen.getByLabelText(/Upload zone/), { dataTransfer: { files: [new File(['abc'], 'x.txt')] } });
@@ -162,7 +197,7 @@ describe('FileUploader', () => {
       act(() => { xhr.dispatchEvent(new Event('load')); });
       expect(container.querySelector('[data-motion=finalizing]')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Cancel upload' })).not.toBeInTheDocument();
-      expect(await screen.findByRole('alert')).toHaveTextContent('Registration failed');
+      expect(await screen.findByRole('alert')).toHaveTextContent(/expired|not found/i);
       expect(container.querySelector('[data-motion=error]')).toBeInTheDocument();
       expect(container.querySelector('[data-motion=success]')).toBeNull();
     } finally { jest.restoreAllMocks(); }

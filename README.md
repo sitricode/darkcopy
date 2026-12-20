@@ -110,6 +110,16 @@ To distribute uploads across multiple S3-compatible providers (to combine free t
 
 ---
 
+## File upload API
+
+For a one-request upload, send `multipart/form-data` to `POST /api/upload` with a `file` field. For a direct upload with automatic registration:
+
+1. `POST /api/upload` with `Content-Type: application/json`, for example `{"filename":"report.pdf","size_bytes":2048,"mime_type":"application/pdf"}`. Send the exact byte count (`size` is an alias for `size_bytes`). `mime_type` defaults to `application/octet-stream` and `visibility` to `unlisted`. Use `public` or `password_protected` to change visibility; the latter requires `password`. Optional `expires_in` sets the file lifetime in minutes (`"60"`) or as a Go duration (`"1h"`).
+2. HTTP `202 Accepted` returns `slug`, `status: "pending"`, `mime_type`, and three absolute URLs. `PUT` the raw bytes to `upload_url` with the returned `mime_type` as `Content-Type`. Do not log or share the signed URL. The **response** `expires_in` (3600 seconds) applies to the PUT URL, not the file.
+3. After the PUT, a background worker checks the stored size with `HEAD` and registers the file automatically. To check readiness, `GET` the returned `status_url` (`/api/upload/status/{slug}`). It returns `slug`, `status`, and `share_url`. Wait while `pending`; the share link works only when `active`. Stop on `404` (missing or timed out).
+
+Only the original `POST /api/upload/presign` → `PUT` → `POST /api/upload/register` flow requires manual registration. See `/docs` for examples.
+
 ## Local Development Setup
 
 If you prefer to run services natively for development:
