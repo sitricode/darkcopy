@@ -153,22 +153,30 @@ func (s *S3Storage) Head(ctx context.Context, storageKey string) (int64, error) 
 	return 0, nil
 }
 
-	// PresignURL generates a secure, temporary pre-signed URL for the given storage key,
-	// allowing direct download or inline display from the S3 provider.
-	func (s *S3Storage) PresignURL(ctx context.Context, storageKey string, expires time.Duration, inline bool) (string, error) {
-		if s.isPublic {
-			var publicURL string
-			if s.customDomain != "" {
-				parts := strings.SplitN(s.customDomain, "/", 2)
-				host := parts[0]
-				var path string
-				if len(parts) > 1 {
-					subpath := strings.Trim(parts[1], "/")
-					path = "/" + subpath + "/" + s.bucket + "/" + storageKey
-				} else {
-					path = "/" + storageKey
-				}
-				publicURL = "https://" + host + path
+// escapeObjectPath escapes a decoded object key without cleaning its slashes.
+// B2 rejects literal commas and interprets a literal plus as a space.
+func escapeObjectPath(key string) string {
+	encoded := strings.ReplaceAll(url.QueryEscape(key), "+", "%20")
+	return strings.ReplaceAll(encoded, "%2F", "/")
+}
+
+// PresignURL generates a secure, temporary pre-signed URL for the given storage key,
+// allowing direct download or inline display from the S3 provider.
+func (s *S3Storage) PresignURL(ctx context.Context, storageKey string, expires time.Duration, inline bool) (string, error) {
+	if s.isPublic {
+		storageKey = escapeObjectPath(storageKey)
+		var publicURL string
+		if s.customDomain != "" {
+			parts := strings.SplitN(s.customDomain, "/", 2)
+			host := parts[0]
+			var path string
+			if len(parts) > 1 {
+				subpath := strings.Trim(parts[1], "/")
+				path = "/" + subpath + "/" + s.bucket + "/" + storageKey
+			} else {
+				path = "/" + storageKey
+			}
+			publicURL = "https://" + host + path
 		} else {
 			baseEndpoint := ""
 			if s.client.Options().BaseEndpoint != nil {
@@ -219,7 +227,7 @@ func (s *S3Storage) Head(ctx context.Context, storageKey string) (int64, error) 
 	if err != nil {
 		return "", fmt.Errorf("s3 storage: failed to presign object %s: %w", storageKey, err)
 	}
-	
+
 	rawURL := presignedReq.URL
 	if s.customDomain != "" {
 		u, err := url.Parse(rawURL)
@@ -229,25 +237,15 @@ func (s *S3Storage) Head(ctx context.Context, storageKey string) (int64, error) 
 			u.Host = parts[0]
 			u.Scheme = "https"
 			if len(parts) > 1 {
-				subpath := strings.Trim(parts[1], "/")
-				originalPath := strings.TrimPrefix(u.Path, "/")
-				u.Path = "/" + subpath + "/" + originalPath
+				if prefix := strings.Trim(parts[1], "/"); prefix != "" {
+					// Prefix both forms together. Changing Path alone invalidates
+					// RawPath and Go would discard the SDK's exact escaping.
+					u.RawPath = "/" + escapeObjectPath(prefix) + u.EscapedPath()
+					u.Path = "/" + prefix + u.Path
+				}
 			}
 
-			// Add standard S3 / CDN override parameters to the query string.
-			q := u.Query()
-			if !inline {
-				q.Set("download_token", fmt.Sprintf("%d", time.Now().UnixNano()))
-				
-				// Standard S3 / CDN Overrides
-				q.Set("response-content-disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-				q.Set("response-content-type", "application/octet-stream")
-			} else {
-				// Standard S3 / CDN Overrides for Preview
-				q.Set("response-content-disposition", fmt.Sprintf(`inline; filename="%s"`, filename))
-			}
-			u.RawQuery = q.Encode()
-
+			// Response overrides are already signed above. Leave RawQuery intact.
 			return u.String(), nil
 		}
 	}
@@ -260,10 +258,10 @@ func (s *S3Storage) Head(ctx context.Context, storageKey string) (int64, error) 
 func (s *S3Storage) PresignUploadURL(ctx context.Context, storageKey string, expires time.Duration, contentType string, size int64) (string, error) {
 	presignClient := s3.NewPresignClient(s.client)
 	input := &s3.PutObjectInput{
-		Bucket:         aws.String(s.bucket),
-		Key:            aws.String(storageKey),
-		ContentType:    aws.String(contentType),
-		ContentLength:  aws.Int64(size),
+		Bucket:        aws.String(s.bucket),
+		Key:           aws.String(storageKey),
+		ContentType:   aws.String(contentType),
+		ContentLength: aws.Int64(size),
 	}
 
 	// SECURITY: Force attachment disposition on S3 object for dangerous MIME types.
