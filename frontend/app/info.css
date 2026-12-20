@@ -696,11 +696,6 @@
 .dc-find-cols a:focus-visible { outline-offset: -2px; }
 .dc-find-cols li:last-child a { border-radius: 0 0 11px 11px; }
 .dc-doc-ep code, .dc-doc-main ol code { overflow-wrap: anywhere; }
-.dc-page .dc-admin-gate { padding-inline: 0; }
-.dc-page .dc-admin-gate form button { background: var(--warm); color: rgb(var(--color-on-fill)); }
-.dc-page .dc-admin-gate form button:hover { filter: brightness(1.09); }
-.dc-page .dc-admin-tabs { gap: 4px; }
-.dc-page .dc-admin-tabs button { white-space: nowrap; }
 @media (max-width: 760px) {
   .dc-terms-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .dc-terms-nav { position: static; padding: 0; }

@@ -1,3 +1,4 @@
+import './admin.css';
 import type { Metadata } from 'next';
 import { AdminDashboard } from '@/components/AdminDashboard';
 import { Page } from '@/components/event-horizon/Page';

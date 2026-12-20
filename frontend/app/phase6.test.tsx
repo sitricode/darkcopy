@@ -5,8 +5,10 @@ import { ViewMode } from '@/components/ViewMode';
 import DocsPage from './docs/page';
 import { TosContent } from './tos/TosContent';
 import { SearchView } from './search/SearchView';
-import { AdminDashboard } from '@/components/AdminDashboard';
+import AdminPage from './admin/page';
+import { getAdminStats, getAdminPastes } from '@/lib/api';
 
+jest.mock('./admin/admin.css', () => ({}));
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }));
 jest.mock('@/lib/api', () => ({
   getAdminStats: jest.fn().mockRejectedValue(new Error('no')),
@@ -88,15 +90,40 @@ test('search classic keeps terminal results', () => {
 });
 
 test('admin gate renders inside the page shell in modern and bare in classic', () => {
-  const { container, unmount } = render(<AdminDashboard />);
+  const { container, unmount } = render(<AdminPage />);
   expect(screen.getByRole('heading', { name: 'Admin access' })).toBeVisible();
   expect(screen.getByLabelText('Admin token')).toHaveAttribute('type', 'password');
-  expect(container.querySelector('.dc-admin')).not.toBeNull();
+  expect(container.querySelector('.dc-page .dc-admin')).not.toBeNull();
   unmount();
   const legacy = render(
     <ViewMode legacy>
-      <div className="dc-admin" />
+      <AdminPage />
     </ViewMode>,
   );
   expect(legacy.container.querySelector('.dc-page')).toBeNull();
+});
+
+test('admin overview shows pending reports once, with a labelled search and logout', async () => {
+  (getAdminStats as jest.Mock).mockResolvedValue({
+    total_pastes: 80,
+    total_files: 4,
+    total_bytes: 10 * 1024 ** 3,
+    pending_reports: 2,
+  });
+  (getAdminPastes as jest.Mock).mockResolvedValue({ pastes: [], total: 80 });
+  render(<AdminPage />);
+  fireEvent.change(screen.getByLabelText('Admin token'), { target: { value: 'fixture-only' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  expect(await screen.findByRole('button', { name: 'Reports 2' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Most viewed pastes' })).toBeVisible();
+  expect(screen.getByText('10 GB')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Pastes 80' }));
+  expect(screen.getByRole('searchbox', { name: 'Search pastes' })).toBeVisible();
+  fireEvent.click(await screen.findByRole('button', { name: /next/i }));
+  expect(await screen.findByText('Page 2 of 2')).toBeVisible();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'query' } });
+  expect(await screen.findByText('Page 1 of 2')).toBeVisible();
+  expect(getAdminPastes).toHaveBeenLastCalledWith('fixture-only', 50, 0, 'query');
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+  expect(screen.getByLabelText('Admin token')).toBeVisible();
 });

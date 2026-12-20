@@ -1,5 +1,6 @@
 'use client';
 
+import { useLegacyView } from '@/components/ViewMode';
 import { Busy } from '@/components/LoadingSkeleton';
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
@@ -43,20 +44,28 @@ function isExpired(expiresAt: string | null): boolean { if (!expiresAt) return f
 
 const PAGE_SIZE = 50;
 
+function storageLabel(bytes: number) {
+  if (bytes < 1024 ** 3) return formatFileSize(bytes);
+  const exponent = bytes >= 1024 ** 4 ? 4 : 3;
+  return `${Number((bytes / 1024 ** exponent).toFixed(2))} ${exponent === 4 ? 'TB' : 'GB'}`;
+}
+
 /** Debounced value hook — returns the value after a delay. */
-function useDebouncedValue<T>(value: T, delay: number): T {
+function usePagedSearch(value: string, delay: number) {
+  const [page, setPage] = useState(0);
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
-    const t = setTimeout(() => setDebounced(value), delay);
+    if (value === debounced) return;
+    const t = setTimeout(() => { setDebounced(value); setPage(0); }, delay);
     return () => clearTimeout(t);
-  }, [value, delay]);
-  return debounced;
+  }, [value, delay, debounced]);
+  return [debounced, page, setPage] as const;
 }
 
 const REPORT_STATUS_LABELS: Record<string, string> = { pending: 'Pending', reviewed: 'Reviewed', dismissed: 'Dismissed' };
 
 function TabBar({ tabs, current, onChange }: { tabs: { key: string; label: string; count?: number; alert?: boolean }[]; current: string; onChange: (k: string) => void }) {
-  return (
+  if (useLegacyView()) return (
     <div className="dc-admin-tabs flex gap-1 border-b-2 border-surface-variant overflow-x-auto scrollbar-none whitespace-nowrap -mx-4 px-4 sm:mx-0 sm:px-0">
       {tabs.map((t) => (
         <button key={t.key} type="button" onClick={() => onChange(t.key)}
@@ -71,18 +80,38 @@ function TabBar({ tabs, current, onChange }: { tabs: { key: string; label: strin
       ))}
     </div>
   );
+  return (
+    <nav className="dc-admin-tabs" aria-label="Admin sections">
+      {tabs.map((t) => (
+        <button key={t.key} type="button" onClick={() => onChange(t.key)} aria-current={current === t.key || undefined}
+          className={current === t.key ? 'dc-is-active' : undefined}>
+          <span>{t.label}</span>
+          {t.count !== undefined && (
+            <b className={t.alert && t.count > 0 ? 'dc-tab-count dc-tab-alert' : 'dc-tab-count'}>{t.count}</b>
+          )}
+        </button>
+      ))}
+    </nav>
+  );
 }
 
 function StatCard({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {
-  return (
+  if (useLegacyView()) return (
     <div className="border-2 border-surface-variant bg-surface-container-lowest p-4">
       <p className="text-label-caps text-outline">{label}</p>
       <p className={`mt-1 text-xl font-mono font-bold ${highlight ? 'text-danger-red' : 'text-secondary'}`}>{value}</p>
     </div>
   );
+  return (
+    <div className="dc-stat-card">
+      <p>{label}</p>
+      <strong className={highlight ? 'dc-stat-danger' : undefined}>{value}</strong>
+    </div>
+  );
 }
 
 function TokenGate() {
+  const legacy = useLegacyView();
   const [token, setToken] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -105,7 +134,12 @@ function TokenGate() {
     <div className="dc-admin-gate mx-auto flex w-full max-w-md flex-col items-center px-4 py-12">
       <div className="w-full border-2 border-surface-variant bg-surface-container-lowest p-6 sm:p-8">
         <div className="mb-5 flex justify-center">
-          <span className="text-3xl text-secondary font-mono">{'[!]'}</span>
+          {legacy ? <span className="text-3xl text-secondary font-mono">[!]</span> : (
+            <svg className="dc-shield" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round">
+              <path d="M12 2 3.5 5v6q0 7 8.5 11 8.5-4 8.5-11V5Z" />
+              <path d="m8.5 12 2.3 2.3 4.8-5" />
+            </svg>
+          )}
         </div>
         <h1 className="mb-1 text-center font-mono text-lg text-secondary uppercase tracking-wider">Admin access</h1>
         <p className="mb-6 text-center text-xs font-mono text-on-surface-variant">Enter your admin token to continue.</p>
@@ -113,7 +147,7 @@ function TokenGate() {
           <div className="space-y-2">
             <label htmlFor="admin-token" className="text-label-caps text-secondary">Admin token</label>
             <input type="password" id="admin-token" value={token} onChange={(e) => setToken(e.target.value)}
-              disabled={loading} autoComplete="off" autoFocus placeholder="********"
+              disabled={loading} autoComplete="off" autoFocus placeholder={legacy ? "********" : "Enter token"}
               className="w-full min-h-[44px] border-2 border-surface-variant bg-surface-container-lowest px-3 py-2.5 text-on-surface placeholder-on-surface-variant font-mono text-sm focus:border-secondary focus:shadow-[0_0_10px_rgba(76,215,246,0.2)] disabled:cursor-not-allowed disabled:opacity-60" />
           </div>
           {error && <div role="alert" className="border-2 border-danger-red bg-error-container/20 px-4 py-3"><p className="text-sm font-mono text-error">{error}</p></div>}
@@ -130,6 +164,7 @@ function TokenGate() {
 type Tab = 'overview' | 'pastes' | 'files' | 'reports' | 'settings' | 'backups';
 
 function Dashboard({ token, onLogout }: { token: string; onLogout: () => void }) {
+  const legacy = useLegacyView();
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [pastes, setPastes] = useState<AdminPasteItem[]>([]);
   const [files, setFiles] = useState<AdminFileItem[]>([]);
@@ -148,14 +183,12 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
 
   // Pagination + search state for pastes and files
   const [pasteSearch, setPasteSearch] = useState('');
-  const [pastePage, setPastePage] = useState(0);
   const [pasteTotal, setPasteTotal] = useState(0);
   const [fileSearch, setFileSearch] = useState('');
-  const [filePage, setFilePage] = useState(0);
   const [fileTotal, setFileTotal] = useState(0);
 
-  const debouncedPasteSearch = useDebouncedValue(pasteSearch, 300);
-  const debouncedFileSearch = useDebouncedValue(fileSearch, 300);
+  const [debouncedPasteSearch, pastePage, setPastePage] = usePagedSearch(pasteSearch, 300);
+  const [debouncedFileSearch, filePage, setFilePage] = usePagedSearch(fileSearch, 300);
 
   const reload = useCallback(() => { setLoading(true); setReloadKey((k) => k + 1); }, []);
   const topPastes = stats?.top_pastes || [];
@@ -186,10 +219,6 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
     (async () => { try { setLoadingFiles(true); const r = await getAdminFiles(token, PAGE_SIZE, filePage * PAGE_SIZE, debouncedFileSearch || undefined); if (cancelled) return; setFiles(r.files ?? []); setFileTotal(r.total ?? 0); setError(null); } catch (err) { if (cancelled) return; if (err instanceof APIError && (err.status === 401 || err.status === 404)) { onLogout(); return; } setError('Failed to load file list.'); } finally { if (!cancelled) setLoadingFiles(false); } })();
     return () => { cancelled = true; };
   }, [token, onLogout, tab, reloadKey, filePage, debouncedFileSearch]);
-
-  // Reset page to 0 when search query changes
-  useEffect(() => { setPastePage(0); }, [debouncedPasteSearch]);
-  useEffect(() => { setFilePage(0); }, [debouncedFileSearch]);
 
   useEffect(() => {
     if (tab !== 'reports') return; let cancelled = false;
@@ -242,7 +271,8 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
   };
 
   return (
-    <div className="space-y-6">
+    <div className="dc-console space-y-6">
+      {legacy ? <>
       <div className="border-2 border-secondary bg-secondary/5 px-4 py-3">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -268,6 +298,30 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
 
       {notice && <div role="status" className="border-2 border-success-green bg-success-green/10 px-4 py-3"><p className="text-sm font-mono text-success-green">✓ {notice}</p></div>}
       {error && <div role="alert" className="border-2 border-danger-red bg-error-container/20 px-4 py-3"><p className="text-sm font-mono text-error">{error}</p></div>}
+      </> : <>
+      <div className="dc-admin-head">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <span className="dc-admin-dot" aria-hidden="true" />
+            <h1>Admin panel</h1>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button type="button" onClick={handlePurge} disabled={loading || purging} className="dc-btn">
+              {purging ? <Busy inline label="Purging" /> : 'Purge expired'}
+            </button>
+            <button type="button" onClick={reload} disabled={loading} className="dc-btn">
+              Reload
+            </button>
+            <button type="button" onClick={onLogout} className="dc-btn dc-btn-danger">
+              Log out
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {notice && <div role="status" className="dc-notice dc-notice-ok"><p>{notice}</p></div>}
+      {error && <div role="alert" className="dc-notice dc-notice-error"><p>{error}</p></div>}
+      </>}
 
       <TabBar
         tabs={[
@@ -276,7 +330,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
           { key: 'files', label: 'Files', count: stats ? stats.total_files : undefined },
           { key: 'reports', label: 'Reports', count: stats ? stats.pending_reports : undefined, alert: true },
           { key: 'settings', label: 'Settings' },
-          { key: 'backups', label: 'Backup & Restore' },
+          { key: 'backups', label: legacy ? 'Backup & Restore' : 'Backups' },
         ]}
         current={tab} onChange={(k) => setTab(k as Tab)}
       />
@@ -288,37 +342,37 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
       ) : loading ? (
         <Busy label="Loading" />
       ) : tab === 'overview' ? (
-        <div className="space-y-6">
+        <div className="dc-overview space-y-6">
           {/* Stats grid */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <StatCard label="TOTAL PASTES" value={stats ? String(stats.total_pastes) : '...'} />
-            <StatCard label="TOTAL FILES" value={stats ? String(stats.total_files) : '...'} />
-            <StatCard label="STORAGE" value={stats && stats.total_bytes !== undefined ? formatFileSize(stats.total_bytes) : '...'} />
-            <StatCard label="PENDING REPORTS" value={stats ? String(stats.pending_reports) : '...'} highlight={!!(stats && stats.pending_reports > 0)} />
+          <div className={legacy ? "grid grid-cols-2 gap-3 sm:grid-cols-4" : "dc-stat-grid"}>
+            <StatCard label="Pastes" value={stats ? String(stats.total_pastes) : '...'} />
+            <StatCard label="Files" value={stats ? String(stats.total_files) : '...'} />
+            <StatCard label="Storage" value={stats && stats.total_bytes !== undefined ? (legacy ? formatFileSize : storageLabel)(stats.total_bytes) : '...'} />
+            <StatCard label="Pending reports" value={stats ? String(stats.pending_reports) : '...'} highlight={!!(stats && stats.pending_reports > 0)} />
           </div>
 
           {/* S3 Sharding */}
           {stats && stats.provider_stats && stats.provider_stats.length > 0 && (
             <div className="border-2 border-surface-variant bg-surface-container-lowest">
               <div className="flex items-center gap-2 px-4 py-2 bg-surface-container-low border-b-2 border-surface-variant">
-                <span className="text-label-caps text-secondary">S3 DISTRIBUTION MONITOR</span>
+                {legacy ? <span className="text-label-caps text-secondary">S3 DISTRIBUTION MONITOR</span> : <h2>Storage by provider</h2>}
               </div>
-              <div className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="dc-providers grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-3">
                 {stats.provider_stats.map((p) => {
                   const totalBytes = stats.total_bytes || 1;
                   const percentage = Math.min(100, Math.round((p.size_bytes / totalBytes) * 100));
                   return (
                     <div key={p.provider_name} className="border-2 border-surface-variant bg-terminal-bg p-4">
                       <div className="flex items-center justify-between gap-2 mb-2">
-                        <span className="font-mono text-sm text-secondary">{'>'} {p.provider_name}</span>
+                        <span className="font-mono text-sm text-secondary">{legacy && '> '}{p.provider_name}</span>
                         <span className="text-label-caps text-secondary">{percentage}%</span>
                       </div>
                       <div className="space-y-1 mb-3">
                         <div className="flex justify-between text-xs font-mono text-on-surface-variant">
-                          <span>STORAGE</span><span className="text-on-surface">{formatFileSize(p.size_bytes)}</span>
+                          <span>{legacy ? 'STORAGE' : 'Storage'}</span><span className="text-on-surface">{(legacy ? formatFileSize : storageLabel)(p.size_bytes)}</span>
                         </div>
                         <div className="flex justify-between text-xs font-mono text-on-surface-variant">
-                          <span>FILES</span><span className="text-on-surface">{p.files_count}</span>
+                          <span>{legacy ? 'FILES' : 'Files'}</span><span className="text-on-surface">{p.files_count}</span>
                         </div>
                       </div>
                       <div className="h-2 border border-surface-variant bg-terminal-bg">
@@ -332,10 +386,10 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
           )}
 
           {/* Top 5 */}
-          <div className="grid gap-6 lg:grid-cols-2">
+          <div className="dc-ranks grid gap-6 lg:grid-cols-2">
             <div className="border-2 border-surface-variant bg-surface-container-lowest overflow-hidden">
               <div className="flex items-center gap-2 px-4 py-2 bg-surface-container-low border-b-2 border-surface-variant">
-                <span className="text-label-caps text-secondary">TOP 5 PASTES (VIEWS)</span>
+                {legacy ? <span className="text-label-caps text-secondary">TOP 5 PASTES (VIEWS)</span> : <h2>Most viewed pastes</h2>}
               </div>
               <div className="divide-y-2 divide-surface-variant">
                 {topPastes.length === 0 ? (
@@ -356,7 +410,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
             </div>
             <div className="border-2 border-surface-variant bg-surface-container-lowest overflow-hidden">
               <div className="flex items-center gap-2 px-4 py-2 bg-surface-container-low border-b-2 border-surface-variant">
-                <span className="text-label-caps text-secondary">TOP 5 FILES (DOWNLOADS)</span>
+                {legacy ? <span className="text-label-caps text-secondary">TOP 5 FILES (DOWNLOADS)</span> : <h2>Most downloaded files</h2>}
               </div>
               <div className="divide-y-2 divide-surface-variant">
                 {topFiles.length === 0 ? (
@@ -380,7 +434,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
       ) : tab === 'pastes' ? (
         <div className="space-y-4">
           <div className="flex items-center gap-3">
-            <input type="text" value={pasteSearch} onChange={(e) => setPasteSearch(e.target.value)}
+            <input type={legacy ? "text" : "search"} aria-label="Search pastes" value={pasteSearch} onChange={(e) => setPasteSearch(e.target.value)}
               placeholder="Search pastes by title, slug, or content..."
               className="flex-1 min-h-[44px] border-2 border-surface-variant bg-surface-container-lowest px-3 py-2 text-on-surface placeholder-on-surface-variant font-mono text-sm focus:border-secondary" />
             {pasteTotal > 0 && <span className="shrink-0 text-xs font-mono text-on-surface-variant">{pasteTotal} result{pasteTotal !== 1 ? 's' : ''}</span>}
@@ -392,12 +446,12 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
                 <div className="flex items-center justify-between px-2">
                   <button type="button" onClick={() => setPastePage((p) => Math.max(0, p - 1))} disabled={pastePage === 0}
                     className="inline-flex min-h-[44px] items-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary disabled:opacity-40 disabled:cursor-not-allowed">
-                    [ PREV ]
+                    {legacy ? '[ PREV ]' : 'Previous'}
                   </button>
                   <span className="text-xs font-mono text-on-surface-variant">Page {pastePage + 1} of {Math.ceil(pasteTotal / PAGE_SIZE)}</span>
                   <button type="button" onClick={() => setPastePage((p) => p + 1)} disabled={(pastePage + 1) * PAGE_SIZE >= pasteTotal}
                     className="inline-flex min-h-[44px] items-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary disabled:opacity-40 disabled:cursor-not-allowed">
-                    [ NEXT ]
+                    {legacy ? '[ NEXT ]' : 'Next'}
                   </button>
                 </div>
               )}
@@ -407,7 +461,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
       ) : tab === 'files' ? (
         <div className="space-y-4">
           <div className="flex items-center gap-3">
-            <input type="text" value={fileSearch} onChange={(e) => setFileSearch(e.target.value)}
+            <input type={legacy ? "text" : "search"} aria-label="Search files" value={fileSearch} onChange={(e) => setFileSearch(e.target.value)}
               placeholder="Search files by filename or slug..."
               className="flex-1 min-h-[44px] border-2 border-surface-variant bg-surface-container-lowest px-3 py-2 text-on-surface placeholder-on-surface-variant font-mono text-sm focus:border-secondary" />
             {fileTotal > 0 && <span className="shrink-0 text-xs font-mono text-on-surface-variant">{fileTotal} result{fileTotal !== 1 ? 's' : ''}</span>}
@@ -419,12 +473,12 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
                 <div className="flex items-center justify-between px-2">
                   <button type="button" onClick={() => setFilePage((p) => Math.max(0, p - 1))} disabled={filePage === 0}
                     className="inline-flex min-h-[44px] items-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary disabled:opacity-40 disabled:cursor-not-allowed">
-                    [ PREV ]
+                    {legacy ? '[ PREV ]' : 'Previous'}
                   </button>
                   <span className="text-xs font-mono text-on-surface-variant">Page {filePage + 1} of {Math.ceil(fileTotal / PAGE_SIZE)}</span>
                   <button type="button" onClick={() => setFilePage((p) => p + 1)} disabled={(filePage + 1) * PAGE_SIZE >= fileTotal}
                     className="inline-flex min-h-[44px] items-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary disabled:opacity-40 disabled:cursor-not-allowed">
-                    [ NEXT ]
+                    {legacy ? '[ NEXT ]' : 'Next'}
                   </button>
                 </div>
               )}
@@ -439,23 +493,24 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
 }
 
 function ListSection({ items, busySlug, onDelete, type }: { items: (AdminPasteItem | AdminFileItem)[]; busySlug: string | null; onDelete: (slug: string) => void; type: 'paste' | 'file' }) {
+  const legacy = useLegacyView();
   if (items.length === 0) return <div className="border-2 border-dashed border-surface-variant bg-surface-container-low px-6 py-12 text-center"><p className="text-xs font-mono text-on-surface-variant">No {type === 'paste' ? 'pastes' : 'files'}.</p></div>;
   return (
     <div className="border-2 border-surface-variant divide-y-2 divide-surface-variant">
-      {items.map((item: any) => {
+      {items.map((item) => {
         const expired = isExpired(item.expires_at);
         return (
           <div key={item.slug} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-surface-container-lowest hover:bg-surface-container-low transition-colors">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <a href={type === 'paste' ? `/${item.slug}` : `/f/${item.slug}`} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-sm text-on-surface hover:text-secondary">{type === 'paste' ? (item.title?.trim() || 'Untitled') : item.filename}</a>
-                {expired && <span className="border border-danger-red text-danger-red px-1.5 py-0.5 text-[10px] font-mono">EXPIRED</span>}
+                <a href={type === 'paste' ? `/${item.slug}` : `/f/${item.slug}`} target="_blank" rel="noopener noreferrer" className="truncate font-mono text-sm text-on-surface hover:text-secondary">{'title' in item ? (item.title?.trim() || 'Untitled') : item.filename}</a>
+                {expired && <span className="border border-danger-red text-danger-red px-1.5 py-0.5 text-[10px] font-mono">{legacy ? 'EXPIRED' : 'Expired'}</span>}
               </div>
               <div className="flex flex-wrap items-center gap-2 mt-1 text-xs font-mono text-on-surface-variant">
                 <code>{item.slug}</code>
                 <span>•</span>
-                {type === 'paste' && <><span className="border border-secondary text-secondary px-1.5 py-0.5 text-[10px]">{item.language}</span><span>•</span></>}
-                {type === 'file' && <><span>{formatFileSize(item.size_bytes)}</span><span>•</span></>}
+                {'language' in item && <><span className="border border-secondary text-secondary px-1.5 py-0.5 text-[10px]">{item.language}</span><span>•</span></>}
+                {'size_bytes' in item && <><span>{formatFileSize(item.size_bytes)}</span><span>•</span></>}
                 <span>{VISIBILITY_LABELS[item.visibility] ?? item.visibility}</span>
                 <span>•</span>
                 <span>{formatRelativeTime(item.created_at)}</span>
@@ -463,7 +518,7 @@ function ListSection({ items, busySlug, onDelete, type }: { items: (AdminPasteIt
             </div>
             <button type="button" onClick={() => onDelete(item.slug)} disabled={busySlug === item.slug}
               className="inline-flex min-h-[44px] shrink-0 items-center justify-center border-2 border-danger-red text-danger-red px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:bg-danger-red hover:text-on-fill active:translate-y-[1px] disabled:opacity-60">
-              {busySlug === item.slug ? '...' : '[ DELETE ]'}
+              {busySlug === item.slug ? '...' : legacy ? '[ DELETE ]' : 'Delete'}
             </button>
           </div>
         );
@@ -478,9 +533,10 @@ function ReportsTableSection({ reports, busyId, onStatus, onDeleteContent, onDel
   onDeleteContent: (id: string, type: 'paste' | 'file', slug: string) => void;
   onDelete: (id: string) => void;
 }) {
+  const legacy = useLegacyView();
   if (reports.length === 0) return <div className="border-2 border-dashed border-surface-variant bg-surface-container-low px-6 py-12 text-center"><p className="text-xs font-mono text-on-surface-variant">No reports yet.</p></div>;
   return (
-    <div className="space-y-2">
+    <div className="dc-reports space-y-2">
       {reports.map((r) => {
         const href = r.resource_type === 'file' ? `/f/${r.slug}` : `/${r.slug}`;
         const busy = busyId === r.id;
@@ -495,12 +551,12 @@ function ReportsTableSection({ reports, busyId, onStatus, onDeleteContent, onDel
             </div>
             {r.details && <p className="whitespace-pre-wrap break-words bg-terminal-bg border border-surface-variant px-3 py-2 text-xs font-mono text-on-surface mb-3">{r.details}</p>}
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-              {r.status !== 'reviewed' && <button type="button" onClick={() => onStatus(r.id, 'reviewed')} disabled={busy} className="inline-flex min-h-[44px] items-center justify-center border-2 border-success-green text-success-green px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:bg-success-green hover:text-on-fill disabled:opacity-60">MARK REVIEWED</button>}
-              {r.status !== 'dismissed' && <button type="button" onClick={() => onStatus(r.id, 'dismissed')} disabled={busy} className="inline-flex min-h-[44px] items-center justify-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary disabled:opacity-60">DISMISS</button>}
-              {r.status !== 'pending' && <button type="button" onClick={() => onStatus(r.id, 'pending')} disabled={busy} className="inline-flex min-h-[44px] items-center justify-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary disabled:opacity-60">RESTORE</button>}
-              <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center justify-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary">VIEW</a>
-              <button type="button" onClick={() => onDeleteContent(r.id, r.resource_type, r.slug)} disabled={busy} className="inline-flex min-h-[44px] items-center justify-center border-2 border-danger-red bg-danger-red/20 text-danger-red px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:bg-danger-red hover:text-on-fill disabled:opacity-60">{busy ? '...' : 'DELETE CONTENT'}</button>
-              <button type="button" onClick={() => onDelete(r.id)} disabled={busy} className="sm:ml-auto inline-flex min-h-[44px] items-center justify-center border-2 border-danger-red text-danger-red px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:bg-danger-red hover:text-on-fill disabled:opacity-60">{busy ? '...' : 'DELETE REPORT'}</button>
+              {r.status !== 'reviewed' && <button type="button" onClick={() => onStatus(r.id, 'reviewed')} disabled={busy} className="inline-flex min-h-[44px] items-center justify-center border-2 border-success-green text-success-green px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:bg-success-green hover:text-on-fill disabled:opacity-60">{legacy ? 'MARK REVIEWED' : 'Mark reviewed'}</button>}
+              {r.status !== 'dismissed' && <button type="button" onClick={() => onStatus(r.id, 'dismissed')} disabled={busy} className="inline-flex min-h-[44px] items-center justify-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary disabled:opacity-60">{legacy ? 'DISMISS' : 'Dismiss'}</button>}
+              {r.status !== 'pending' && <button type="button" onClick={() => onStatus(r.id, 'pending')} disabled={busy} className="inline-flex min-h-[44px] items-center justify-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary disabled:opacity-60">{legacy ? 'RESTORE' : 'Reopen'}</button>}
+              <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-[44px] items-center justify-center border-2 border-surface-variant text-on-surface-variant px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:border-secondary hover:text-secondary">{legacy ? 'VIEW' : 'View'}</a>
+              <button type="button" onClick={() => onDeleteContent(r.id, r.resource_type, r.slug)} disabled={busy} className="inline-flex min-h-[44px] items-center justify-center border-2 border-danger-red bg-danger-red/20 text-danger-red px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:bg-danger-red hover:text-on-fill disabled:opacity-60">{busy ? '...' : legacy ? 'DELETE CONTENT' : 'Delete content'}</button>
+              <button type="button" onClick={() => onDelete(r.id)} disabled={busy} className="sm:ml-auto inline-flex min-h-[44px] items-center justify-center border-2 border-danger-red text-danger-red px-3 py-1 text-xs font-mono uppercase tracking-wider transition-all hover:bg-danger-red hover:text-on-fill disabled:opacity-60">{busy ? '...' : legacy ? 'DELETE REPORT' : 'Delete report'}</button>
             </div>
           </div>
         );
@@ -510,6 +566,7 @@ function ReportsTableSection({ reports, busyId, onStatus, onDeleteContent, onDel
 }
 
 function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauthorized: () => void }) {
+  const legacy = useLegacyView();
   const [backups, setBackups] = useState<AdminBackupItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -519,25 +576,28 @@ function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauth
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const fetchBackups = useCallback(async () => {
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await getAdminBackups(token);
-      setBackups(res.backups ?? []);
-    } catch (err) {
-      if (err instanceof APIError && (err.status === 401 || err.status === 404)) {
-        onUnauthorized();
-        return;
-      }
-      setError('Failed to fetch backup snapshots.');
-    } finally {
-      setLoading(false);
-    }
+  const fetchBackups = useCallback((signal?: AbortSignal) => {
+    return getAdminBackups(token)
+      .then((res) => {
+        if (!signal?.aborted) setBackups(res.backups ?? []);
+      })
+      .catch((err) => {
+        if (signal?.aborted) return;
+        if (err instanceof APIError && (err.status === 401 || err.status === 404)) {
+          onUnauthorized();
+          return;
+        }
+        setError('Failed to fetch backup snapshots.');
+      })
+      .finally(() => {
+        if (!signal?.aborted) setLoading(false);
+      });
   }, [token, onUnauthorized]);
 
   useEffect(() => {
-    fetchBackups();
+    const controller = new AbortController();
+    void fetchBackups(controller.signal);
+    return () => controller.abort();
   }, [fetchBackups]);
 
   const handleCreateSnapshot = async () => {
@@ -547,6 +607,7 @@ function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauth
     try {
       const res = await createAdminBackup(token);
       setSuccessMsg(`Backup snapshot created: ${res.backup.filename}`);
+      setLoading(true);
       await fetchBackups();
     } catch (err) {
       if (err instanceof APIError && (err.status === 401 || err.status === 404)) {
@@ -629,11 +690,11 @@ function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauth
   };
 
   return (
-    <div className="space-y-6">
+    <div className="dc-backups space-y-6">
       <div className="border-2 border-surface-variant bg-surface-container-lowest p-4 sm:p-6 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b-2 border-surface-variant pb-4">
           <div>
-            <h2 className="font-mono text-sm font-bold text-secondary uppercase tracking-wider">SYSTEM BACKUPS & RESTORE</h2>
+            <h2 className="font-mono text-sm font-bold text-secondary uppercase tracking-wider">{legacy ? 'SYSTEM BACKUPS & RESTORE' : 'Backup & restore'}</h2>
             <p className="text-xs font-mono text-on-surface-variant mt-1">
               Create instant server snapshots, download backups, or restore snapshots safely.
             </p>
@@ -644,7 +705,7 @@ function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauth
             disabled={creating || loading}
             className="inline-flex min-h-[44px] items-center justify-center border-2 border-secondary text-secondary px-4 py-1.5 text-xs font-mono uppercase tracking-wider transition-all hover:bg-secondary hover:text-on-fill active:translate-y-[1px] disabled:opacity-60"
           >
-            {creating ? <Busy inline label="Creating" /> : '+ CREATE SNAPSHOT NOW'}
+            {creating ? <Busy inline label="Creating" /> : legacy ? '+ CREATE SNAPSHOT NOW' : 'Create snapshot'}
           </button>
         </div>
 
@@ -691,7 +752,7 @@ function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauth
               disabled={creating}
               className="mt-4 inline-flex min-h-[44px] items-center justify-center border-2 border-secondary text-secondary px-4 py-1.5 text-xs font-mono uppercase tracking-wider hover:bg-secondary hover:text-on-fill"
             >
-              CREATE FIRST SNAPSHOT
+              {legacy ? 'CREATE FIRST SNAPSHOT' : 'Create first snapshot'}
             </button>
           </div>
         ) : (
@@ -699,11 +760,11 @@ function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauth
             <table className="w-full text-left font-mono text-xs">
               <thead>
                 <tr className="border-b-2 border-surface-variant text-on-surface-variant uppercase tracking-wider">
-                  <th className="py-3 px-3">SNAPSHOT FILENAME</th>
-                  <th className="py-3 px-3">FORMAT</th>
-                  <th className="py-3 px-3">SIZE</th>
-                  <th className="py-3 px-3">CREATED</th>
-                  <th className="py-3 px-3 text-right">ACTIONS</th>
+                  <th className="py-3 px-3">{legacy ? 'SNAPSHOT FILENAME' : 'Snapshot'}</th>
+                  <th className="py-3 px-3">{legacy ? 'FORMAT' : 'Format'}</th>
+                  <th className="py-3 px-3">{legacy ? 'SIZE' : 'Size'}</th>
+                  <th className="py-3 px-3">{legacy ? 'CREATED' : 'Created'}</th>
+                  <th className="py-3 px-3 text-right">{legacy ? 'ACTIONS' : 'Actions'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-variant">
@@ -723,7 +784,7 @@ function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauth
                         onClick={() => handleDownloadFile(b.filename)}
                         className="inline-flex min-h-[44px] items-center border border-secondary text-secondary px-2.5 py-1 text-[11px] uppercase tracking-wider hover:bg-secondary hover:text-on-fill transition-colors"
                       >
-                        [ DOWNLOAD ]
+                        {legacy ? '[ DOWNLOAD ]' : 'Download'}
                       </button>
                       <button
                         type="button"
@@ -731,7 +792,7 @@ function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauth
                         disabled={restoringFilename === b.filename}
                         className="inline-flex min-h-[44px] items-center border border-warning-orange text-warning-orange px-2.5 py-1 text-[11px] uppercase tracking-wider hover:bg-warning-orange hover:text-on-fill transition-colors disabled:opacity-50"
                       >
-                        {restoringFilename === b.filename ? <Busy inline label="Restoring" /> : '[ RESTORE ]'}
+                        {restoringFilename === b.filename ? <Busy inline label="Restoring" /> : legacy ? '[ RESTORE ]' : 'Restore'}
                       </button>
                     </td>
                   </tr>
@@ -743,19 +804,19 @@ function AdminBackupSection({ token, onUnauthorized }: { token: string; onUnauth
       </div>
 
       <div className="border-2 border-surface-variant bg-surface-container-lowest p-4 sm:p-6 space-y-3">
-        <h3 className="font-mono text-xs font-bold text-secondary uppercase tracking-wider">SAFE UPLOAD RESTORE (.JSON ONLY)</h3>
+        <h3 className="font-mono text-xs font-bold text-secondary uppercase tracking-wider">{legacy ? 'SAFE UPLOAD RESTORE (.JSON ONLY)' : 'Restore from a JSON file'}</h3>
         <p className="text-xs font-mono text-on-surface-variant">
           Upload an external JSON backup file for strict schema validation & parameterized restoration.
         </p>
         <div className="flex items-center gap-3 pt-2">
           <label className="inline-flex min-h-[44px] cursor-pointer items-center justify-center border-2 border-surface-variant text-on-surface px-4 py-1.5 text-xs font-mono uppercase tracking-wider hover:border-secondary hover:text-secondary">
-            <span>{uploading ? <Busy inline label="Uploading and validating" /> : 'SELECT JSON FILE TO RESTORE'}</span>
+            <span>{uploading ? <Busy inline label="Uploading and validating" /> : legacy ? 'SELECT JSON FILE TO RESTORE' : 'Choose JSON file'}</span>
             <input
               type="file"
               accept=".json"
               onChange={handleUploadRestore}
               disabled={uploading}
-              className="hidden"
+              className={legacy ? "hidden" : "sr-only"}
             />
           </label>
         </div>
